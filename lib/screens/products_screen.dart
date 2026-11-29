@@ -79,7 +79,6 @@ class _ProductsScreenState extends State<ProductsScreen> {
     final auth = Provider.of<AuthService?>(context, listen: false);
     final sessionRevision = auth?.sessionRevision;
     final messenger = ScaffoldMessenger.of(context);
-    final errorColor = Theme.of(context).colorScheme.error;
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -108,8 +107,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
         _load();
         messenger.showSnackBar(
           SnackBar(
-            content: const Text('Product deleted'),
-            backgroundColor: errorColor,
+            content: const Text('Product deleted successfully!'),
+            backgroundColor: Colors.green,
             behavior: SnackBarBehavior.floating,
           ),
         );
