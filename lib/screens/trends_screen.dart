@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:file_saver/file_saver.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -39,6 +42,8 @@ class _TrendsScreenState extends State<TrendsScreen> {
   Map<String, dynamic>? _trend;
   bool _productsLoading = true;
   bool _forecastLoading = false;
+  bool _exporting = false;
+  bool _exportingTopProducts = false;
   List<Map<String, dynamic>> _topProducts = [];
   List<Map<String, dynamic>> _recommendations = [];
   int _visibleRecommendations = 5;
@@ -475,9 +480,15 @@ class _TrendsScreenState extends State<TrendsScreen> {
               },
             ),
             OutlinedButton.icon(
-              onPressed: _exportReport,
-              icon: const Icon(Icons.download_rounded, size: 18),
-              label: const Text('Export report'),
+              onPressed: _exporting ? null : _exportReport,
+              icon: _exporting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.download_rounded, size: 18),
+              label: Text(_exporting ? 'Exporting...' : 'Export report'),
             ),
           ],
         );
@@ -810,20 +821,22 @@ class _TrendsScreenState extends State<TrendsScreen> {
           bottomTitles: AxisTitles(
             sideTitles: SideTitles(
               showTitles: true,
-              reservedSize: 40,
-              interval: 2,
-              getTitlesWidget: (value, _) {
+              reservedSize: 50,
+              interval: 1,
+              getTitlesWidget: (value, meta) {
                 final index = value.toInt();
                 if (index < 0 || index >= points.length) {
                   return const SizedBox.shrink();
                 }
-                return Padding(
-                  padding: const EdgeInsets.only(top: 8),
+                return SideTitleWidget(
+                  meta: meta,
+                  angle: -math.pi / 4,
+                  space: 4,
                   child: Text(
                     _periodLabel(points[index]),
                     style: TextStyle(
                       color: colorScheme.onSurfaceVariant,
-                      fontSize: 10,
+                      fontSize: 8,
                     ),
                   ),
                 );
@@ -1447,10 +1460,120 @@ class _TrendsScreenState extends State<TrendsScreen> {
     );
   }
 
-  void _exportReport() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Report exported successfully!')),
-    );
+  Future<void> _exportReport() async {
+    final productId = _selectedProductId;
+    final product = _selectedProduct;
+    if (productId == null || product == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Select a product to export its forecast.'),
+        ),
+      );
+      return;
+    }
+
+    final view = _forecastView;
+    final rawName = product['name']?.toString() ?? 'product-$productId';
+    final safeName = rawName
+        .replaceAll(RegExp(r'[\\/:*?"<>|]'), '-')
+        .trim()
+        .replaceAll(RegExp(r'[. ]+$'), '');
+    final fileName =
+        '${safeName.isEmpty ? 'product-$productId' : safeName}-forecast-$view';
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _exporting = true);
+    try {
+      final bytes = await context.read<ApiService>().getProductForecastCsv(
+        productId,
+        view: view,
+      );
+      if (!mounted) return;
+
+      final savedPath = await FileSaver.instance.saveAs(
+        name: fileName,
+        bytes: bytes,
+        fileExtension: 'csv',
+        mimeType: MimeType.csv,
+        dialogTitle: 'Save forecast CSV',
+      );
+      if (savedPath != null && mounted) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Forecast CSV saved successfully.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Unable to export forecast: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  String _csvCell(Object? value) {
+    if (value == null) return '';
+    final text = value.toString();
+    final safeText = value is String && RegExp(r'^[\s]*[=+\-@]').hasMatch(text)
+        ? "'$text"
+        : text;
+    return '"${safeText.replaceAll('"', '""')}"';
+  }
+
+  Future<void> _exportTopProductsCsv() async {
+    if (_topProducts.isEmpty) return;
+
+    final view = _topProductsView;
+    final year = DateTime.now().year;
+    final month = _selectedTopProductsMonth.toString().padLeft(2, '0');
+    final periodType = view == 'yearly' ? 'year' : 'month';
+    final period = view == 'yearly' ? '$year' : '$year-$month';
+    final rows = <List<Object?>>[
+      [
+        'rank',
+        'product_id',
+        'product_name',
+        'total_sold',
+        'period_type',
+        'period',
+      ],
+      for (var index = 0; index < _topProducts.length; index++)
+        [
+          index + 1,
+          _topProducts[index]['product_id'],
+          _topProducts[index]['product_name'],
+          _topProducts[index]['total_sold'],
+          periodType,
+          period,
+        ],
+    ];
+    final csv = rows.map((row) => row.map(_csvCell).join(',')).join('\r\n');
+    final fileName = 'top-products-$periodType-$period';
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _exportingTopProducts = true);
+    try {
+      final savedPath = await FileSaver.instance.saveAs(
+        name: fileName,
+        bytes: Uint8List.fromList(utf8.encode(csv)),
+        fileExtension: 'csv',
+        mimeType: MimeType.csv,
+        dialogTitle: 'Save top products CSV',
+      );
+      if (savedPath != null && mounted) {
+        messenger.showSnackBar(
+          const SnackBar(content: Text('Top products CSV saved successfully.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Unable to export top products: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _exportingTopProducts = false);
+    }
   }
 
   Widget _topProductsSection(BuildContext context) {
@@ -1525,6 +1648,25 @@ class _TrendsScreenState extends State<TrendsScreen> {
                           onChanged: _onTopProductsMonthSelected,
                         ),
                       ),
+                    OutlinedButton.icon(
+                      onPressed:
+                          _topProductsLoading ||
+                              _exportingTopProducts ||
+                              _topProductsError != null ||
+                              _topProducts.isEmpty
+                          ? null
+                          : _exportTopProductsCsv,
+                      icon: _exportingTopProducts
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.download_rounded, size: 18),
+                      label: Text(
+                        _exportingTopProducts ? 'Exporting...' : 'Export CSV',
+                      ),
+                    ),
                   ],
                 );
                 final titleWidget = Text(

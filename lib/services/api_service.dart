@@ -1,9 +1,13 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 class ApiService {
+  ApiService({http.Client? client}) : _httpClient = client;
+
+  final http.Client? _httpClient;
   Future<void> Function()? _onUnauthorized;
   String? _sessionToken;
 
@@ -77,6 +81,30 @@ class ApiService {
       throw ArgumentError.value(view, 'view', 'Must be monthly or yearly');
     }
     return get('/forecast/product/$productId?view=$view');
+  }
+
+  Future<Uint8List> getProductForecastCsv(
+    String productId, {
+    String view = 'monthly',
+  }) async {
+    if (view != 'monthly' && view != 'yearly') {
+      throw ArgumentError.value(view, 'view', 'Must be monthly or yearly');
+    }
+
+    final uri = Uri.parse('$baseUrl/forecast/export')
+        .replace(queryParameters: {'productId': productId, 'view': view});
+    final headers = await _headers();
+    headers['Accept'] = 'text/csv';
+    final client = _httpClient;
+    final response = client == null
+        ? await http.get(uri, headers: headers)
+        : await client.get(uri, headers: headers);
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return response.bodyBytes;
+    }
+
+    await _handle(response);
+    throw StateError('The forecast CSV request failed without an API error.');
   }
 
   Future<dynamic> getForecastTrends({String view = 'monthly'}) async {
